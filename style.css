@@ -1871,6 +1871,9 @@ button.my-song-upload-cancel[hidden]{display:none!important}
 #reference-dialog #reference-close{border:2px solid #71368a!important;box-shadow:0 0 0 1px #71368a;font-size:20px;font-weight:900;-webkit-text-stroke:.7px currentColor}
 
 .key-watermark-settings-button{grid-column:1/-1;justify-self:start;min-height:36px}
+
+.score-image-dialog.is-pre-worship{background:#3b2f21}
+.score-image-dialog.is-pre-worship::backdrop{background:#241a10f2}
 @media(max-width:600px){.key-watermark-settings-button{width:100%;justify-self:stretch}}
 
 /* Watermark lines for key, music type, and schedule note. */
@@ -2041,7 +2044,18 @@ body{font-size:16px}
 .sidebar-menu-icon svg{display:block;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
 .sidebar-backdrop{opacity:0;visibility:hidden;pointer-events:none;transition:opacity .14s ease;will-change:opacity}
 .sidebar-backdrop.is-visible{opacity:1;visibility:visible;pointer-events:auto}
+.app-sidebar.is-navigation-close,.sidebar-backdrop.is-navigation-close{transition-duration:.06s!important}
 
 
 .song-list .add-to-schedule[hidden]{display:none!important}
 
+.song-card.is-filter-hidden{display:none!important}
+
+/* Keep inactive screens out of layout while preserving their existing DOM. */
+.app-view[hidden]{display:none!important}
+
+/* Keep the virtualized collection rows at a predictable height for its spacers. */
+#song-list>.song-card{height:90px;min-height:90px;max-height:90px;overflow:hidden}
+#song-list .song-card-main .song-subtitle{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#song-list>.collection-virtual-spacer{display:block;width:100%;padding:0;border:0;pointer-events:none}
+@media(max-width:600px){#song-list>.song-card{height:80px;min-height:80px;max-height:80px}}

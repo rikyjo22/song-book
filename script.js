@@ -1,6 +1,7 @@
 (() => {
   'use strict';
 
+  const HTML_ESCAPE_MAP = Object.freeze({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' });
   // Pemutaran file Drive memakai endpoint media yang tersedia di backend manager.
   const API_URL = 'https://script.google.com/macros/s/AKfycbz3aMkgQWSpfnkuMoViwicrNYJ69OQuTbNGcWosrT7j5_shw6BvhoV6KM3RibjjRMc_YQ/exec';
   const CACHE_KEY = 'song-book:songs:v4';
@@ -136,28 +137,20 @@
   const mySongSearchTextCache = new WeakMap();
   const songReferencesCache = new WeakMap();
   let collectionSearchRenderTimer = 0;
-  let collectionRenderGeneration = 0;
-  // Reusing the filtered/sorted array avoids repeating the most expensive
-  // part of collection navigation every time the user returns to the view.
-  // The source reference changes whenever fresh data is loaded, so stale
-  // entries are discarded automatically.
-  let collectionVisibleCache = null;
-  let collectionSortedCache = null;
-  let collectionRenderTimer = 0;
-  let collectionRenderActive = false;
-  let collectionFilterTimer = 0;
-  let collectionWorkGeneration = 0;
+  // Song data stays indexed in memory; card elements are created only for the
+  // current viewport and its scroll buffer.
+  let collectionCardSource = null;
+  let collectionCardSort = '';
+  let collectionCardRecords = [];
+  let collectionVisibleRecords = [];
+  let collectionVirtualMode = false;
+  let collectionWindowStart = -1;
+  let collectionWindowEnd = -1;
+  let collectionWindowVisibleCount = -1;
+  let collectionWindowFrame = 0;
+  let collectionTopSpacer = null;
+  let collectionBottomSpacer = null;
   let mySongsRenderGeneration = 0;
-  // Keep hidden library panels out of the render path. A schedule refresh or
-  // an IndexedDB completion can happen while the user is changing tabs; doing
-  // both song lists synchronously there makes the next sidebar click wait.
-  let collectionRenderPending = true;
-  // Schedule activation changes only affect the small action buttons on
-  // collection cards. Keep that invalidation separate from a full list
-  // render so returning to the collection does not sort and rebuild every
-  // song card again.
-  let collectionScheduleControlsPending = false;
-  let mySongsRenderPending = true;
   let activeCategory = 'ALL';
   let collectionSort = 'title-asc';
   let mySongsSort = 'title-asc';
@@ -182,7 +175,6 @@
   let cachedSongsUpdatedAt = null;
   let isLoadingSongs = false;
   let schedules = [];
-  let scheduleRenderPending = true;
   let schedulesDisabled = false;
   let scheduleTitleBeforeEdit = null;
   let activeScheduleId = '';
@@ -908,9 +900,7 @@
   });
   fontSizeObserver.observe(document.body, { childList: true, subtree: true });
   function escapeText(value) {
-    const span = document.createElement('span');
-    span.textContent = String(value == null ? '' : value);
-    return span.innerHTML;
+    return String(value == null ? '' : value).replace(/[&<>"']/g, (character) => HTML_ESCAPE_MAP[character]);
   }
 
   function setRefreshLoading(loading) {
@@ -956,8 +946,6 @@
       }
       songs = Array.isArray(result.songs) ? result.songs : [];
       songs.sort(compareSongs);
-      collectionVisibleCache = null;
-      collectionSortedCache = null;
       if (forceFresh && trackRefresh && readProfileUserName()) {
         trackSuccessfulAction('collection_refresh_success', {
           collection: 'Koleksi Lagu',
@@ -977,8 +965,7 @@
       if (document.querySelector('.sidebar-nav-item.is-active')?.dataset.appView === 'collection') updateHeaderIdentity('collection');
       buildFilters();
       window.requestAnimationFrame(() => {
-        if (isSidebarViewActive('collection')) cancelNavigationRender();
-        renderList();
+        renderList({ renderLocalSongs: false, allowInactive: true });
         renderSchedules();
       });
       if (offlineAppEnabled) void reconcileOfflineImageCache().finally(() => downloadAllOfflineImages());
@@ -1079,8 +1066,6 @@
       if (!cached || !Array.isArray(cached.songs)) return;
       songs = cached.songs;
       songs.sort(compareSongs);
-      collectionVisibleCache = null;
-      collectionSortedCache = null;
       cachedSongsUpdatedAt = cached.updatedAt || null;
       cacheAvailable = true;
       count.textContent = String(songs.length);
@@ -1088,8 +1073,7 @@
       setSyncStatus(`Update terakhir: ${formatUpdatedAt(cached.updatedAt)}`);
       buildFilters();
       window.requestAnimationFrame(() => {
-        if (isSidebarViewActive('collection')) cancelNavigationRender();
-        renderList();
+        renderList({ renderLocalSongs: false, allowInactive: true });
         renderSchedules();
       });
       if (offlineAppEnabled) window.setTimeout(() => { if (offlineAppEnabled) void downloadAllOfflineImages(); }, 900);
@@ -1604,14 +1588,9 @@
   }
 
   function renderSchedules() {
-    // The schedule editor is a separate screen. Rebuilding every schedule
-    // card while the user is browsing the collection only competes with
-    // pointer events; the next visit renders the latest state.
-    if (!isSidebarViewActive('schedule') && !scheduleViewDialog.open) {
-      scheduleRenderPending = true;
-      return;
-    }
-    scheduleRenderPending = false;
+    // Keep the schedule DOM current even while its screen is hidden. Screen
+    // navigation only changes visibility, so opening Jadwal never waits for
+    // a deferred card rebuild.
     if (typeof updateHeaderIdentity === 'function' && document.querySelector('.sidebar-nav-item.is-active')?.dataset.appView === 'schedule') updateHeaderIdentity('schedule');
     renderShareButtonState();
     renderScheduleTargets();
@@ -2041,19 +2020,34 @@
       container.innerHTML = `<span class="active-schedule-info-icon" aria-hidden="true">&#128197;</span><span class="active-schedule-info-copy"><strong>Jadwal yang Aktif</strong><span>${escapeText(title)} <span aria-hidden="true">&#183;</span> ${escapeText(date)} <span aria-hidden="true">&#183;</span> ${songCount} lagu</span></span>`;
     });
   }
-  function refreshScheduleTargetControls() {
+  let collectionScheduleControlsRefreshFrame = 0;
+  let collectionScheduleControlsRefreshGeneration = 0;
+  function scheduleCollectionScheduleControlsRefresh() {
+    window.cancelAnimationFrame(collectionScheduleControlsRefreshFrame);
+    const generation = ++collectionScheduleControlsRefreshGeneration;
+    const buttons = collectionVirtualMode
+      ? collectionCardRecords.map((record) => record.card?.querySelector('.add-to-schedule')).filter(Boolean)
+      : [...document.querySelectorAll('#song-list .add-to-schedule')];
     const enabled = Boolean(activeScheduleId) && !schedulesDisabled && schedules.length > 0;
-    // Only touch controls in the visible library. The other list can contain
-    // hundreds of cards; scanning it whenever a schedule is activated was
-    // blocking the next sidebar navigation. Mark the hidden list dirty so it
-    // is rendered with the current schedule when opened.
-    if (isSidebarViewActive('collection')) {
-      document.querySelectorAll('#song-list .add-to-schedule').forEach((button) => { button.hidden = !enabled; });
-      collectionScheduleControlsPending = false;
-    } else collectionScheduleControlsPending = true;
-    if (isSidebarViewActive('my-songs')) {
-      document.querySelectorAll('#my-songs-list .my-song-add-action').forEach((button) => { button.disabled = !enabled; });
-    } else mySongsRenderPending = true;
+    let index = 0;
+    const updateChunk = () => {
+      if (generation !== collectionScheduleControlsRefreshGeneration) return;
+      const end = Math.min(buttons.length, index + 160);
+      for (; index < end; index += 1) buttons[index].hidden = !enabled;
+      if (index < buttons.length) {
+        collectionScheduleControlsRefreshFrame = window.requestAnimationFrame(updateChunk);
+      } else {
+        collectionScheduleControlsRefreshFrame = 0;
+      }
+    };
+    collectionScheduleControlsRefreshFrame = window.requestAnimationFrame(updateChunk);
+  }
+  function refreshScheduleTargetControls() {
+    // Refresh in short animation-frame batches so large libraries never block
+    // a sidebar switch. Cards created during the refresh use the current state.
+    scheduleCollectionScheduleControlsRefresh();
+    const enabled = Boolean(activeScheduleId) && !schedulesDisabled && schedules.length > 0;
+    document.querySelectorAll('#my-songs-list .my-song-add-action').forEach((button) => { button.disabled = !enabled; });
     updateActiveScheduleInfo();
   }
 
@@ -2127,6 +2121,12 @@
   }
 
   function handleCollectionClick(event) {
+    const openButton = event.target.closest('[data-open-collection-song]');
+    if (openButton) {
+      const song = songs.find((item) => String(item.id) === String(openButton.dataset.openCollectionSong));
+      if (song) openSongFromList(song, songs, undefined, true);
+      return;
+    }
     const saveLocalButton = event.target.closest('[data-save-song-to-my-songs]');
     if (saveLocalButton) {
       event.preventDefault();
@@ -2578,10 +2578,6 @@
   }
 
   function handleSearchInput() {
-    // Cancel an in-flight filter/list append immediately. This keeps a key
-    // press (and the following hamburger tap) from waiting behind stale
-    // search work.
-    cancelCollectionRender();
     const query = normalizeSearch(search.value);
     if (selectNumberSortForSearch(query, collectionSortSelect)) collectionSort = 'number-asc';
     if (collectionSearchRenderTimer) window.clearTimeout(collectionSearchRenderTimer);
@@ -2689,177 +2685,148 @@
     return activeSidebarView() === view;
   }
 
-  function cancelCollectionRender(options = {}) {
-    // Navigation keeps the current collection DOM in place. Search changes
-    // still mark it for a later render so the visible result stays coherent.
-    if (options.preserveView && songList.childElementCount) collectionRenderPending = false;
-    if (!options.preserveView && (collectionRenderActive || collectionSearchRenderTimer || collectionFilterTimer)) {
-      collectionRenderPending = true;
+  function createCollectionCard(song) {
+    const card = document.createElement('article');
+    card.className = 'song-card';
+    const songIndex = songIndexMarkup(song);
+    const songMeta = songListMetaMarkup(song);
+    const openButton = document.createElement('button');
+    openButton.type = 'button';
+    openButton.className = 'song-card-main';
+    openButton.dataset.openCollectionSong = String(song.id);
+    const referenceCount = songReferenceCount(song);
+    openButton.setAttribute('aria-label', `Buka ${song.category} ${displaySongNumber(song.number)}, ${song.title}${referenceCount ? `, ${referenceCount} referensi` : ''}`);
+    openButton.innerHTML = `${songIndex}<span class="song-details"><span class="song-title">${escapeText(displaySongTitle(song))}</span><span class="song-subtitle">${songMeta}</span></span><span class="song-open" aria-hidden="true">&#8250;</span>`;
+    card.append(openButton);
+    const quickActions = document.createElement('span');
+    quickActions.className = 'song-card-quick-actions';
+    const addButton = document.createElement('button');
+    addButton.type = 'button';
+    addButton.className = 'add-to-schedule';
+    addButton.dataset.addSong = song.id;
+    addButton.setAttribute('aria-label', `Tambahkan ${song.title} ke jadwal terpilih`);
+    addButton.title = 'Add to Jadwal';
+    addButton.textContent = 'Add to Jadwal';
+    addButton.hidden = !(schedules.length && activeScheduleId && !schedulesDisabled);
+    quickActions.append(addButton);
+    const saveLocalButton = document.createElement('button');
+    saveLocalButton.type = 'button';
+    saveLocalButton.className = 'add-to-my-songs';
+    saveLocalButton.dataset.saveSongToMySongs = song.id;
+    saveLocalButton.textContent = 'Add to Laguku';
+    saveLocalButton.setAttribute('aria-label', `Add ${song.category} ${displaySongNumber(song.number)} ${song.title} to Laguku`);
+    saveLocalButton.title = 'Simpan salinan lagu ini ke Laguku di perangkat';
+    quickActions.append(saveLocalButton);
+    card.append(quickActions);
+    return card;
+  }
+
+  function updateCollectionCardVisibility() {
+    const query = normalizeSearch(search.value);
+    let visibleCount = 0;
+    const visibleRecords = [];
+    collectionCardRecords.forEach((record) => {
+      const visible = matchesSongCategoryFilter(record.song, activeCategory)
+        && (!query || searchTextMatches(getCollectionSearchText(record.song), query));
+      if (visible) {
+        visibleCount += 1;
+        visibleRecords.push(record);
+      }
+    });
+    collectionVisibleRecords = visibleRecords;
+    if (!songs.length) {
+      setStatus('Belum ada lagu di database. Tambahkan lagu melalui Song Manager.');
+    } else if (!visibleCount) {
+      setStatus('Tidak ada lagu yang cocok. Coba kata kunci atau kategori lain.');
+    } else {
+      setStatus('');
     }
-    collectionRenderGeneration += 1;
-    collectionWorkGeneration += 1;
-    window.clearTimeout(collectionRenderTimer);
-    window.clearTimeout(collectionSearchRenderTimer);
-    window.clearTimeout(collectionFilterTimer);
-    window.cancelAnimationFrame(collectionFilterTimer);
-    collectionRenderTimer = 0;
-    collectionSearchRenderTimer = 0;
-    collectionFilterTimer = 0;
-    collectionRenderActive = false;
+    if (collectionVirtualMode) updateCollectionVirtualWindow(true);
+    return visibleCount;
+  }
+
+  function updateCollectionVirtualWindow(force = false) {
+    if (!collectionVirtualMode) return;
+    const rowHeight = window.matchMedia('(max-width: 600px)').matches ? 80 : 90;
+    const total = collectionVisibleRecords.length;
+    const viewportHeight = songList.clientHeight || rowHeight * 8;
+    const maxScrollTop = Math.max(0, total * rowHeight - viewportHeight);
+    const scrollTop = Math.min(songList.scrollTop, maxScrollTop);
+    if (songList.scrollTop !== scrollTop) songList.scrollTop = scrollTop;
+    const overscan = 8;
+    const start = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan);
+    const end = Math.min(total, Math.ceil((scrollTop + viewportHeight) / rowHeight) + overscan);
+    if (!force && start === collectionWindowStart && end === collectionWindowEnd && total === collectionWindowVisibleCount) return;
+
+    if (!collectionTopSpacer) {
+      collectionTopSpacer = document.createElement('div');
+      collectionTopSpacer.className = 'collection-virtual-spacer';
+      collectionTopSpacer.setAttribute('aria-hidden', 'true');
+    }
+    if (!collectionBottomSpacer) {
+      collectionBottomSpacer = document.createElement('div');
+      collectionBottomSpacer.className = 'collection-virtual-spacer';
+      collectionBottomSpacer.setAttribute('aria-hidden', 'true');
+    }
+    const fragment = document.createDocumentFragment();
+    if (start > 0) {
+      collectionTopSpacer.style.height = `${start * rowHeight}px`;
+      fragment.append(collectionTopSpacer);
+    }
+    for (let index = start; index < end; index += 1) {
+      const record = collectionVisibleRecords[index];
+      if (!record.card) record.card = createCollectionCard(record.song);
+      fragment.append(record.card);
+    }
+    if (end < total) {
+      collectionBottomSpacer.style.height = `${(total - end) * rowHeight}px`;
+      fragment.append(collectionBottomSpacer);
+    }
+    songList.replaceChildren(fragment);
+    collectionWindowStart = start;
+    collectionWindowEnd = end;
+    collectionWindowVisibleCount = total;
   }
 
   function renderList(options = {}) {
     const renderLocalSongs = options.renderLocalSongs !== false;
-    if (!isSidebarViewActive('collection')) {
-      collectionRenderPending = true;
-      if (renderLocalSongs) mySongsRenderPending = true;
+    if (!isSidebarViewActive('collection') && !options.allowInactive) {
       return;
     }
-    cancelCollectionRender();
-    collectionRenderPending = false;
-    collectionScheduleControlsPending = false;
     updateActiveScheduleInfo();
-    const query = normalizeSearch(search.value);
-    const cacheKey = `${activeCategory}\u0000${collectionSort}\u0000${query}`;
-    let visible;
-    if (collectionVisibleCache
-      && collectionVisibleCache.source === songs
-      && collectionVisibleCache.key === cacheKey) {
-      visible = collectionVisibleCache.value;
-    } else {
-      if (!collectionSortedCache
-        || collectionSortedCache.source !== songs
-        || collectionSortedCache.mode !== collectionSort) {
-        // Sorting can be costly on a large library. Leave a short input
-        // window before doing that work so a hamburger tap after navigation
-        // is handled first, then continue in a new task.
-        const workGeneration = collectionWorkGeneration;
-        setStatus('Menyiapkan koleksi lagu…');
-        collectionFilterTimer = window.setTimeout(() => {
-          collectionFilterTimer = 0;
-          if (workGeneration !== collectionWorkGeneration || !isSidebarViewActive('collection')) return;
-          collectionSortedCache = {
-            source: songs,
-            mode: collectionSort,
-            value: sortSongsForDisplay(songs, collectionSort)
-          };
-          renderList(options);
-        }, 80);
-        return;
-      }
-      if (!query) {
-        visible = collectionSortedCache.value.filter((song) => matchesSongCategoryFilter(song, activeCategory));
-        collectionVisibleCache = { source: songs, key: cacheKey, value: visible };
-      } else {
-        // Searching previously called stripHtml/DOMParser for every song in
-        // one long task. Filter in small animation-frame batches so keyboard
-        // and sidebar pointer events remain responsive on mobile browsers.
-        const source = collectionSortedCache.value;
-        const filtered = [];
-        let index = 0;
-        const workGeneration = collectionWorkGeneration;
-        setStatus('Mencari lagu…');
-        const filterChunk = () => {
-          if (workGeneration !== collectionWorkGeneration || !isSidebarViewActive('collection')) return;
-          const end = Math.min(source.length, index + 12);
-          for (; index < end; index += 1) {
-            const song = source[index];
-            if (matchesSongCategoryFilter(song, activeCategory)
-              && searchTextMatches(getCollectionSearchText(song), query)) filtered.push(song);
-          }
-          if (index < source.length) {
-            collectionFilterTimer = window.requestAnimationFrame(filterChunk);
-            return;
-          }
-          collectionFilterTimer = 0;
-          collectionVisibleCache = { source: songs, key: cacheKey, value: filtered };
-          renderList(options);
-        };
-        collectionFilterTimer = window.requestAnimationFrame(filterChunk);
-        return;
-      }
-    }
     if (renderLocalSongs) {
       if (isSidebarViewActive('my-songs')) window.requestAnimationFrame(() => renderMySongs());
-      else mySongsRenderPending = true;
     }
-    songList.replaceChildren();
-    if (!songs.length) {
-      setStatus('Belum ada lagu di database. Tambahkan lagu melalui Song Manager.');
+
+    const needsSourceRebuild = collectionCardSource !== songs
+      || collectionCardRecords.length !== songs.length;
+    if (!needsSourceRebuild && collectionCardSort !== collectionSort) {
+      const recordsBySong = new Map(collectionCardRecords.map((record) => [record.song, record]));
+      const sortedRecords = sortSongsForDisplay(songs, collectionSort)
+        .map((song) => recordsBySong.get(song) || { song, card: null });
+      collectionCardRecords = sortedRecords;
+      collectionCardSort = collectionSort;
+      updateCollectionCardVisibility();
       return;
     }
-    if (!visible.length) {
-      setStatus('Tidak ada lagu yang cocok. Coba kata kunci atau kategori lain.');
+    if (!needsSourceRebuild) {
+      updateCollectionCardVisibility();
       return;
     }
-    setStatus('');
-    const generation = collectionRenderGeneration;
-    collectionRenderActive = true;
-    const appendChunk = (start) => {
-      if (generation !== collectionRenderGeneration) return;
-      const fragment = document.createDocumentFragment();
-      // Smaller chunks keep pointer/touch events responsive on low-end
-      // Android WebViews while still filling the list over subsequent frames.
-      const chunkSize = window.matchMedia('(max-width: 600px)').matches ? 5 : 32;
-      const end = Math.min(visible.length, start + chunkSize);
-      for (let index = start; index < end; index += 1) {
-        const song = visible[index];
-        const card = document.createElement('article');
-        card.className = 'song-card';
-        const songIndex = songIndexMarkup(song);
-        const songMeta = songListMetaMarkup(song);
-        const openButton = document.createElement('button');
-        openButton.type = 'button';
-        openButton.className = 'song-card-main';
-        const referenceCount = songReferenceCount(song);
-        openButton.setAttribute('aria-label', `Buka ${song.category} ${displaySongNumber(song.number)}, ${song.title}${referenceCount ? `, ${referenceCount} referensi` : ''}`);
-        openButton.innerHTML = `${songIndex}<span class="song-details"><span class="song-title">${escapeText(displaySongTitle(song))}</span><span class="song-subtitle">${songMeta}</span></span><span class="song-open" aria-hidden="true">&#8250;</span>`;
-        openButton.addEventListener('click', () => openSongFromList(song, songs, undefined, true));
-        card.append(openButton);
-        const quickActions = document.createElement('span');
-        quickActions.className = 'song-card-quick-actions';
-        const addButton = document.createElement('button');
-        addButton.type = 'button';
-        addButton.className = 'add-to-schedule';
-        addButton.dataset.addSong = song.id;
-        addButton.setAttribute('aria-label', `Tambahkan ${song.title} ke jadwal terpilih`);
-        addButton.title = 'Add to Jadwal';
-        addButton.textContent = 'Add to Jadwal';
-        addButton.hidden = !(schedules.length && activeScheduleId && !schedulesDisabled);
-        quickActions.append(addButton);
-        const saveLocalButton = document.createElement('button');
-        saveLocalButton.type = 'button';
-        saveLocalButton.className = 'add-to-my-songs';
-        saveLocalButton.dataset.saveSongToMySongs = song.id;
-        saveLocalButton.textContent = 'Add to Laguku';
-        saveLocalButton.setAttribute('aria-label', `Add ${song.category} ${displaySongNumber(song.number)} ${song.title} to Laguku`);
-        saveLocalButton.title = 'Simpan salinan lagu ini ke Laguku di perangkat';
-        quickActions.append(saveLocalButton);
-        card.append(quickActions);
-        fragment.append(card);
-      }
-      songList.append(fragment);
-      if (end < visible.length && generation === collectionRenderGeneration) {
-        // Yield a full turn to input handling between chunks. This is
-        // especially important after clearing search, when every song is
-        // visible again and the list may contain hundreds of cards.
-        collectionRenderTimer = window.setTimeout(() => {
-          collectionRenderTimer = 0;
-          window.requestAnimationFrame(() => appendChunk(end));
-        }, 16);
-      } else if (generation === collectionRenderGeneration) {
-        collectionRenderActive = false;
-      }
-    };
-    appendChunk(0);
+
+    collectionCardSource = songs;
+    collectionCardSort = collectionSort;
+    collectionCardRecords = sortSongsForDisplay(songs, collectionSort)
+      .map((song) => ({ song, card: null }));
+    collectionVisibleRecords = [];
+    collectionVirtualMode = true;
+    collectionWindowStart = -1;
+    collectionWindowEnd = -1;
+    collectionWindowVisibleCount = -1;
+    updateCollectionCardVisibility();
   }
 
   function renderMySongs() {
-    if (!isSidebarViewActive('my-songs')) {
-      mySongsRenderPending = true;
-      return;
-    }
-    mySongsRenderPending = false;
     updateActiveScheduleInfo();
     const query = normalizeSearch(mySongsSearch.value);
     const selectedCategory = mySongsCategoryFilter.value || 'ALL';
@@ -3864,31 +3831,10 @@
     sidebarSettingsDialog.close();
   });
   let hasOpenedCollectionView = false;
-  let navigationRenderFrame = 0;
-  let navigationRenderIdle = 0;
-  let navigationRenderTimer = 0;
-  function cancelNavigationRender() {
-    window.cancelAnimationFrame(navigationRenderFrame);
-    if (navigationRenderIdle && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(navigationRenderIdle);
-    window.clearTimeout(navigationRenderTimer);
-    navigationRenderFrame = 0;
-    navigationRenderIdle = 0;
-    navigationRenderTimer = 0;
-  }
-  function scheduleNavigationRender(view, render) {
-    cancelNavigationRender();
-    // Give the panel switch one paint before rendering. The collection render
-    // itself is chunked, so an extra timer/frame only adds visible navigation
-    // latency on mobile browsers.
-    navigationRenderFrame = window.requestAnimationFrame(() => {
-      navigationRenderFrame = 0;
-      navigationRenderIdle = 0;
-      navigationRenderTimer = 0;
-      if (isSidebarViewActive(view)) render();
-    });
-  }
-  function closeSidebar() {
+  function closeSidebar(immediate = false) {
     window.clearTimeout(sidebarBackdropHideTimer);
+    appSidebar.classList.toggle('is-navigation-close', immediate);
+    sidebarBackdrop.classList.toggle('is-navigation-close', immediate);
     appSidebar.classList.remove('is-open');
     sidebarToggle.setAttribute('aria-label', 'Buka menu');
     sidebarToggle.setAttribute('aria-expanded', 'false');
@@ -3900,25 +3846,16 @@
       if (!appSidebar.classList.contains('is-open')) {
         sidebarBackdrop.hidden = true;
         sidebarToggle.classList.remove('is-hidden');
-        if (isSidebarViewActive('collection') && collectionRenderPending) {
-          scheduleNavigationRender('collection', () => renderList({ renderLocalSongs: false }));
-        }
       }
-    }, 160);
+    }, immediate ? 80 : 160);
   }
   function activateAppView(view, options = {}) {
-    cancelNavigationRender();
-    if (view !== 'collection') cancelCollectionRender({ preserveView: true });
-    if (view !== 'my-songs') mySongsRenderGeneration += 1;
     const panelView = ['my-songs', 'collection', 'settings'].includes(view) ? 'songs' : view;
     appViewPanels.forEach((panel) => {
       const activePanel = panel.dataset.appViewPanel === panelView;
       panel.classList.toggle('is-active', activePanel);
-      panel.removeAttribute('hidden');
+      panel.hidden = !activePanel;
     });
-    if (view === 'schedule') {
-      scheduleNavigationRender('schedule', renderSchedules);
-    }
     appViewButtons.forEach((button) => {
       const active = button.dataset.appView === view;
       button.classList.toggle('is-active', active);
@@ -3939,24 +3876,15 @@
     if (view === 'my-songs') activateLibraryTab(document.getElementById('my-songs-tab'));
     if (view === 'collection') activateLibraryTab(document.getElementById('all-songs-tab'));
     if (view === 'settings') activateLibraryTab(instrumentProfileButton);
-    // Switch the visible panel first. Render only the panel the user just
-    // opened, on the next frame, so a large hidden list cannot block the
-    // sidebar transition or require a second tap.
-    if (view === 'my-songs' && mySongsRenderPending) {
-      scheduleNavigationRender('my-songs', renderMySongs);
-    }
-    if (view === 'collection' && collectionRenderPending) {
-      scheduleNavigationRender('collection', () => renderList({ renderLocalSongs: false }));
-    } else if (view === 'collection' && collectionScheduleControlsPending) {
-      // The list DOM is still valid; update only the per-card schedule
-      // actions after the panel is visible. This keeps navigation work tiny.
-      scheduleNavigationRender('collection', () => refreshScheduleTargetControls());
-    }
+    // Navigation only changes panel visibility. Each panel keeps its DOM;
+    // data updates render their own lists independently of tab activation.
+    // Collection cards are prepared when cache/data changes, in the
+    // background. Never build or scan the list in the navigation click path.
     if (view === 'collection' && !hasOpenedCollectionView) {
       hasOpenedCollectionView = true;
       if (!songs.length && !options.skipInitialLoad) loadSongs(true, false);
     }
-    closeSidebar();
+    closeSidebar(true);
     window.requestAnimationFrame(() => {
       if (document.querySelector('.sidebar-nav-item.is-active')?.dataset.appView !== view) return;
       updateHeaderActions(view);
@@ -3968,11 +3896,9 @@
     const open = !appSidebar.classList.contains('is-open');
     window.clearTimeout(sidebarBackdropHideTimer);
     if (open) {
+      appSidebar.classList.remove('is-navigation-close');
+      sidebarBackdrop.classList.remove('is-navigation-close');
       if (document.activeElement === search) search.blur();
-      // Stop any queued collection chunks before opening the drawer. The
-      // current list remains visible underneath, but the tap gets the main
-      // thread immediately.
-      cancelCollectionRender({ preserveView: true });
       sidebarBackdrop.hidden = false;
       // Let the backdrop start from opacity 0 before enabling its transition.
       window.requestAnimationFrame(() => {
@@ -4075,7 +4001,10 @@
     }
     document.querySelectorAll('[data-header-action="cancel-my-song-upload"]').forEach((button) => { button.hidden = !visible.has('cancel-my-song-upload') || cancelMySongUploadButton.hidden; });
   }
-  window.addEventListener('resize', () => updateHeaderActions(document.querySelector('.sidebar-nav-item.is-active')?.dataset.appView || 'schedule'));
+  window.addEventListener('resize', () => {
+    updateHeaderActions(document.querySelector('.sidebar-nav-item.is-active')?.dataset.appView || 'schedule');
+    if (collectionVirtualMode) updateCollectionVirtualWindow(true);
+  });
   function activateLibraryTab(tab) {
     libraryTabs.querySelectorAll('[role="tab"]').forEach((item) => {
       const selected = item === tab;
@@ -4494,7 +4423,9 @@
     const instruments = Object.entries(currentPreviewSong?.images || {})
       .filter(([, files]) => Array.isArray(files) && files.length);
     scoreImageInstruments.replaceChildren();
-    if (scoreViewerFromList || instruments.length < 2) {
+    // The full-screen viewer should offer every available instrument even
+    // when it was opened directly from a collection card.
+    if (instruments.length < 2) {
       scoreImageInstruments.hidden = true;
       scoreImageDialog.classList.add('instrument-controls-hidden');
       return false;
@@ -4777,6 +4708,7 @@
   }
 
   function renderFullScoreImage() {
+    scoreImageDialog.classList.toggle('is-pre-worship', scoreImageMode === 'score' && Boolean(currentPreviewSong?.preWorship));
     const file = activeScoreFiles[activeScoreIndex];
     const onlineUrls = scoreImageOnlineCandidates(file);
     if (!scoreImageLocalUrl(file) && !scoreImageId(file) && !onlineUrls.length) return;
@@ -6397,6 +6329,13 @@
   document.getElementById('close-delete-schedule').addEventListener('click', () => finishScheduleDeletion(false));
   deleteScheduleDialog.addEventListener('close', () => { pendingScheduleDeletionId = ''; });
   songList.addEventListener('click', handleCollectionClick);
+  songList.addEventListener('scroll', () => {
+    if (!collectionVirtualMode || collectionWindowFrame) return;
+    collectionWindowFrame = window.requestAnimationFrame(() => {
+      collectionWindowFrame = 0;
+      updateCollectionVirtualWindow();
+    });
+  }, { passive: true });
   scheduleList.addEventListener('change', handleActiveScheduleChange);
   scheduleList.addEventListener('focusin', (event) => {
     const titleInput = event.target.closest('input.schedule-title-input');
@@ -6418,18 +6357,13 @@
     saveSchedules();
     renderScheduleTargets();
   });
-  // Cancel list work on the initial touch, before focus/keyboard handling.
-  // This prevents a pending card batch from delaying the input control.
+  // Focus the field immediately on mobile. The collection list stays mounted
+  // while search changes only toggle each card's display state.
   searchBox?.addEventListener('pointerdown', (event) => {
-    cancelCollectionRender();
-    // Focus during pointerdown, before the delayed mobile click event.
     if (event.target === search || event.target === clearSearchButton) {
       search.focus({ preventScroll: true });
     }
   }, { capture: true, passive: true });
-  search.addEventListener('pointerdown', () => cancelCollectionRender(), { passive: true });
-  search.addEventListener('focus', () => cancelCollectionRender(), { passive: true });
-  clearSearchButton.addEventListener('pointerdown', () => cancelCollectionRender(), { passive: true });
   search.addEventListener('input', handleSearchInput);
   clearSearchButton.addEventListener('click', (event) => {
     // The search field lives inside a label, so the browser may focus it as
@@ -6437,7 +6371,6 @@
     // chance to start its viewport transition before rebuilding the full
     // collection list.
     event.preventDefault();
-    cancelCollectionRender();
     search.value = '';
     search.focus({ preventScroll: true });
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => handleSearchInput()));
