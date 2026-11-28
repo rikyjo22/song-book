@@ -2776,6 +2776,7 @@
     for (let index = start; index < end; index += 1) {
       const record = collectionVisibleRecords[index];
       if (!record.card) record.card = createCollectionCard(record.song);
+      record.card.classList.toggle('is-zebra', index % 2 === 1);
       fragment.append(record.card);
     }
     if (end < total) {
@@ -2854,6 +2855,7 @@
         const song = visible[index];
         const card = document.createElement('article');
         card.className = 'song-card';
+        card.classList.toggle('is-zebra', index % 2 === 1);
         const songMeta = songListMetaMarkup(song);
         if (isMySongUploadMode) {
           const choice = document.createElement('label');

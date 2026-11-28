@@ -115,7 +115,7 @@
 :root[data-theme="dark"] .my-song-form .schedule-field select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%23a2b0a7' stroke-width='1.5'/%3E%3C/svg%3E")}
 @media(max-width:600px){#schedule-share-dialog{width:calc(100% - 30px);height:auto;max-height:90dvh;margin:auto;border-radius:16px}#schedule-share-dialog .schedule-view-frame{height:auto;max-height:90dvh;border:1px solid #e5ebe4;border-radius:16px}}
 /* Soft zebra striping for song and worship schedule lists. */
-.song-list>.song-card:nth-child(even){background:#f7faf6}
+.song-list>.song-card.is-zebra{background:#f7faf6}
 .song-list>.song-card:hover,.song-list>.song-card:focus-visible{background:#edf5ee}
 .schedule-list>.schedule-card:nth-child(even){background:#f8fbf7}
 .schedule-song-row:nth-child(even){background:#f0f5f0}
@@ -306,8 +306,8 @@ body.song-reader-open{overflow:hidden;scrollbar-width:none}body.song-reader-open
 :root[data-theme="dark"] .song-subtitle,:root[data-theme="dark"] .song-open,:root[data-theme="dark"] .brand-caption,:root[data-theme="dark"] .footer-note,:root[data-theme="dark"] .dialog-meta,:root[data-theme="dark"] .preview-note{color:var(--muted)!important}
 :root[data-theme="dark"] .search-box kbd,:root[data-theme="dark"] .song-key,:root[data-theme="dark"] .schedule-song-actions button,:root[data-theme="dark"] .reader-navigation button{border-color:var(--line)!important;background:var(--surface-soft)!important;color:var(--muted)!important}
 :root[data-theme="dark"] .schedule-card:has(.active-schedule-choice input:checked){border-color:#4c8d68!important;box-shadow:0 0 0 2px #72d1a01f}
-:root[data-theme="dark"] #song-list>.song-card:nth-child(even),:root[data-theme="dark"] #my-songs-list>.song-card:nth-child(even){background:#202e26!important}
-:root[data-theme="dark"] #song-list>.song-card:nth-child(odd),:root[data-theme="dark"] #my-songs-list>.song-card:nth-child(odd){background:transparent!important}
+:root[data-theme="dark"] #song-list>.song-card.is-zebra,:root[data-theme="dark"] #my-songs-list>.song-card.is-zebra{background:#202e26!important}
+:root[data-theme="dark"] #song-list>.song-card:not(.is-zebra),:root[data-theme="dark"] #my-songs-list>.song-card:not(.is-zebra){background:transparent!important}
 :root[data-theme="dark"] #song-list>.song-card:hover,:root[data-theme="dark"] #song-list>.song-card:focus-visible,:root[data-theme="dark"] #my-songs-list>.song-card:hover,:root[data-theme="dark"] #my-songs-list>.song-card:focus-visible{background:#293d31!important}
 :root[data-theme="dark"] #song-list>.song-card,:root[data-theme="dark"] #my-songs-list>.song-card{border-bottom-color:var(--line)!important;color:var(--ink)!important}
 :root[data-theme="dark"] .footer-note{border-top:1px solid var(--line);background:#111914!important;color:#a2b0a7!important}
