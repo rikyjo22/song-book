@@ -160,8 +160,17 @@
     <dialog id="offline-settings-dialog" class="sidebar-settings-dialog offline-settings-dialog" aria-labelledby="offline-settings-title">
       <form id="offline-settings-form" class="sidebar-settings-card offline-settings-card">
         <header class="key-watermark-header"><div><p class="eyebrow">PENYIMPANAN APLIKASI</p><h2 id="offline-settings-title">Aktifkan Offline App</h2></div><button id="close-offline-settings" class="close-button" type="button" aria-label="Tutup pengaturan offline">&#215;</button></header>
-        <div class="sidebar-settings-body offline-settings-body"><p class="offline-settings-description">Semua gambar partitur akan disimpan secara offline di memori device anda sehingga tidak butuh koneksi internet lagi untuk mengaksesnya.</p><p id="offline-settings-warning" class="offline-settings-warning" hidden>Anda akan membersihkan data gambar offline dan perlu akses internet lagi untuk bisa membukanya</p><p id="offline-settings-status" class="offline-settings-status" role="status" aria-live="polite"></p><label class="offline-settings-consent" for="offline-settings-consent"><input id="offline-settings-consent" type="checkbox"><span>Setuju</span></label><div class="sidebar-settings-actions offline-settings-actions"><button id="save-offline-settings" class="create-schedule-button" type="submit" disabled>Simpan</button></div></div>
+        <div class="sidebar-settings-body offline-settings-body"><p class="offline-settings-description">Pilih gambar partitur yang akan disimpan di perangkat agar dapat diakses saat offline.</p><fieldset class="offline-data-choice"><legend>Pilihan data</legend><label><input type="radio" name="offline-data-choice" value="all" checked><span>Semua data</span></label><label><input type="radio" name="offline-data-choice" value="preferred"><span>Instrumen pilihan saja</span></label></fieldset><p id="offline-settings-warning" class="offline-settings-warning" hidden>Anda akan membersihkan data gambar offline dan perlu akses internet lagi untuk bisa membukanya</p><p id="offline-settings-status" class="offline-settings-status" role="status" aria-live="polite"></p><label class="offline-settings-consent" for="offline-settings-consent"><input id="offline-settings-consent" type="checkbox"><span>Setuju</span></label><div class="sidebar-settings-actions offline-settings-actions"><button id="save-offline-settings" class="create-schedule-button" type="submit" disabled>Simpan</button></div></div>
       </form>
+    </dialog>
+    <dialog id="offline-reset-confirm-dialog" class="offline-reset-confirm-dialog" aria-labelledby="offline-reset-confirm-title">
+      <section class="offline-reset-confirm-card">
+        <div class="offline-reset-confirm-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4.9 9a7.5 7.5 0 0 1 12.7-2L20 12M4 17v-5h5m10.1 3a7.5 7.5 0 0 1-12.7 2L4 12"/></svg></div>
+        <p class="eyebrow">PERBARUI PENYIMPANAN</p>
+        <h2 id="offline-reset-confirm-title">Perbarui data offline?</h2>
+        <p class="offline-reset-confirm-copy">Gambar yang tidak sesuai pilihan data dan instrumen akan dihapus. Gambar yang sesuai tetap tersimpan, lalu gambar yang belum ada akan diunduh.</p>
+        <div class="offline-reset-confirm-actions"><button id="cancel-offline-reset" class="offline-reset-cancel" type="button">Batal</button><button id="confirm-offline-reset" class="create-schedule-button" type="button">Ya, perbarui data</button></div>
+      </section>
     </dialog>
     <dialog id="key-watermark-dialog" class="key-watermark-dialog" aria-labelledby="key-watermark-title">
       <form id="key-watermark-form" class="key-watermark-card">

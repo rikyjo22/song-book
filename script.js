@@ -22,6 +22,7 @@
   const KEY_WATERMARK_SETTINGS_KEY = 'song-book:key-watermark-settings:v1';
   const SIDEBAR_ORDER_KEY = 'song-book:sidebar-order:v1';
   const OFFLINE_APP_ENABLED_KEY = 'song-book:offline-app-enabled:v1';
+  const OFFLINE_DATA_CHOICE_KEY = 'song-book:offline-data-choice:v1';
   const OFFLINE_DOWNLOAD_STATE_KEY = 'song-book:offline-image-download:v1';
   // Use the same picker in every browser; native date controls differ widely.
   const DATE_INPUT_TYPE = 'text';
@@ -155,6 +156,7 @@
   let collectionSort = 'title-asc';
   let mySongsSort = 'title-asc';
   let preferredInstrument = readInstrumentProfile();
+  let offlineDataChoice = readOfflineDataChoice();
   let preferredUserName = readProfileUserName();
   let preferredUserId = readProfileUserId();
   let offlineAppEnabled = readOfflineAppEnabled();
@@ -428,6 +430,14 @@
     try { return localStorage.getItem(OFFLINE_APP_ENABLED_KEY) === '1'; }
     catch (error) { return false; }
   }
+  function readOfflineDataChoice() {
+    try { return localStorage.getItem(OFFLINE_DATA_CHOICE_KEY) === 'preferred' ? 'preferred' : 'all'; }
+    catch (error) { return 'all'; }
+  }
+  function saveOfflineDataChoice(choice) {
+    try { localStorage.setItem(OFFLINE_DATA_CHOICE_KEY, choice === 'preferred' ? 'preferred' : 'all'); }
+    catch (error) { /* Keep the current session setting when storage is unavailable. */ }
+  }
   function saveOfflineAppEnabled(enabled) {
     try { localStorage.setItem(OFFLINE_APP_ENABLED_KEY, enabled ? '1' : '0'); }
     catch (error) { /* Keep the current session state when storage is unavailable. */ }
@@ -460,18 +470,23 @@
   }
   function allScoreImageFiles() {
     const result = new Map();
+    // Without a saved instrument profile, keep the complete offline library available.
+    const selectedInstrument = offlineDataChoice === 'preferred' ? preferredInstrument : '';
     const collect = (song) => {
-      Object.values(song?.images || {}).forEach((files) => (Array.isArray(files) ? files : []).forEach((file) => {
-        const id = imageFileId(file);
-        if (!id || result.has(id)) return;
-        const source = typeof file === 'string' ? file : String(file?.url || file?.driveUrl || '');
-        if (source && !/^data:image\//i.test(source)) result.set(id, { id, source, name: file?.name || id, mimeType: file?.mimeType || 'image/jpeg' });
-      }));
+      Object.entries(song?.images || {}).forEach(([instrument, files]) => {
+        if (selectedInstrument && normalize(instrument) !== normalize(selectedInstrument)) return;
+        (Array.isArray(files) ? files : []).forEach((file) => {
+          const id = imageFileId(file);
+          if (!id || result.has(id)) return;
+          const source = typeof file === 'string' ? file : String(file?.url || file?.driveUrl || '');
+          if (source && !/^data:image\//i.test(source)) result.set(id, { id, source, name: file?.name || id, mimeType: file?.mimeType || 'image/jpeg' });
+        });
+      });
     };
     songs.forEach(collect);
     mySongs.forEach(collect);
     schedules.forEach((schedule) => (schedule.songs || []).forEach(collect));
-    Object.values(scheduleIntros || {}).forEach((intro) => {
+    if (!selectedInstrument) Object.values(scheduleIntros || {}).forEach((intro) => {
       const id = imageFileId(intro);
       const source = String(intro?.url || intro?.driveUrl || '');
       if (id && source && !result.has(id)) result.set(id, { id, source, name: intro?.name || id, mimeType: intro?.mimeType || 'image/jpeg' });
@@ -3180,7 +3195,10 @@
       mySongsLoaded = true;
       renderMySongs();
       if (offlineAppEnabled) void updateOfflineStorageUsage();
-      if (offlineAppEnabled) window.setTimeout(() => { if (offlineAppEnabled) void downloadAllOfflineImages(); }, 900);
+      if (offlineAppEnabled) window.setTimeout(() => {
+        if (!offlineAppEnabled) return;
+        void reconcileOfflineImageCache().finally(() => downloadAllOfflineImages());
+      }, 900);
     } catch (error) {
       mySongsStatus.textContent = 'Penyimpanan lagu lokal tidak tersedia di browser ini.';
       console.warn('Daftar Laguku tidak dapat dimuat:', error);
@@ -3682,6 +3700,9 @@
   const offlineSettingsDialog = document.getElementById('offline-settings-dialog');
   const offlineSettingsForm = document.getElementById('offline-settings-form');
   const offlineSettingsConsent = document.getElementById('offline-settings-consent');
+  const offlineDataChoiceInputs = [...document.querySelectorAll('input[name="offline-data-choice"]')];
+  const offlineResetConfirmDialog = document.getElementById('offline-reset-confirm-dialog');
+  let offlineResetConfirmationResolve = null;
   const saveOfflineSettingsButton = document.getElementById('save-offline-settings');
   const defaultSidebarOrder = ['collection', 'schedule', 'my-songs', 'settings'];
   function normalizeSidebarOrder(order) {
@@ -3767,12 +3788,29 @@
   document.getElementById('cancel-sidebar-settings').addEventListener('click', () => sidebarSettingsDialog.close());
   document.getElementById('open-offline-settings').addEventListener('click', () => {
     offlineSettingsConsent.checked = offlineAppEnabled;
+    offlineDataChoiceInputs.forEach((input) => { input.checked = input.value === offlineDataChoice; });
     if (offlineSettingsWarning) offlineSettingsWarning.hidden = true;
     if (offlineSettingsStatus) offlineSettingsStatus.textContent = '';
     saveOfflineSettingsButton.disabled = !offlineAppEnabled;
     offlineSettingsDialog.showModal();
   });
   document.getElementById('close-offline-settings').addEventListener('click', () => offlineSettingsDialog.close());
+  function confirmOfflineDataReset() {
+    return new Promise((resolve) => {
+      offlineResetConfirmationResolve = resolve;
+      offlineResetConfirmDialog.showModal();
+    });
+  }
+  function finishOfflineDataResetConfirmation(confirmed) {
+    if (!offlineResetConfirmationResolve) return;
+    const resolve = offlineResetConfirmationResolve;
+    offlineResetConfirmationResolve = null;
+    if (offlineResetConfirmDialog.open) offlineResetConfirmDialog.close();
+    resolve(confirmed);
+  }
+  document.getElementById('cancel-offline-reset').addEventListener('click', () => finishOfflineDataResetConfirmation(false));
+  document.getElementById('confirm-offline-reset').addEventListener('click', () => finishOfflineDataResetConfirmation(true));
+  offlineResetConfirmDialog.addEventListener('close', () => finishOfflineDataResetConfirmation(false));
   offlineSettingsConsent.addEventListener('change', () => {
     const disabling = offlineAppEnabled && !offlineSettingsConsent.checked;
     saveOfflineSettingsButton.disabled = !offlineSettingsConsent.checked && !offlineAppEnabled;
@@ -3782,6 +3820,16 @@
     event.preventDefault();
     if (offlineImageDownloadInFlight) return;
     saveOfflineSettingsButton.disabled = true;
+    const nextOfflineDataChoice = offlineDataChoiceInputs.find((input) => input.checked)?.value === 'preferred' ? 'preferred' : 'all';
+    const dataChoiceChanged = nextOfflineDataChoice !== offlineDataChoice;
+    if (offlineSettingsConsent.checked && dataChoiceChanged) {
+      const confirmed = await confirmOfflineDataReset();
+      if (!confirmed) {
+        saveOfflineSettingsButton.disabled = false;
+        return;
+      }
+      if (offlineSettingsStatus) offlineSettingsStatus.textContent = 'Menyiapkan pembaruan data offline…';
+    }
     if (!offlineSettingsConsent.checked) {
       if (!offlineAppEnabled) return;
       if (offlineSettingsStatus) offlineSettingsStatus.textContent = 'Menghapus gambar offline…';
@@ -3798,11 +3846,19 @@
       return;
     }
     offlineAppEnabled = true;
+    offlineDataChoice = nextOfflineDataChoice;
+    saveOfflineDataChoice(offlineDataChoice);
     saveOfflineAppEnabled(true);
     renderOfflineAppStatus();
     if (offlineSettingsStatus) offlineSettingsStatus.textContent = 'Unduhan gambar berjalan di latar belakang.';
     offlineSettingsDialog.close();
-    void downloadAllOfflineImages().catch((error) => console.warn('Unduhan gambar offline gagal:', error));
+    void (async () => {
+      await reconcileOfflineImageCache();
+      await downloadAllOfflineImages();
+    })().catch((error) => {
+      if (offlineSettingsStatus) offlineSettingsStatus.textContent = error.message || 'Pembaruan data offline gagal.';
+      console.warn('Unduhan gambar offline gagal:', error);
+    });
   });
   renderOfflineAppStatus();
   sidebarOrderItems.addEventListener('pointerdown', (event) => {
