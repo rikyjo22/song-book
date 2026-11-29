@@ -390,14 +390,18 @@
     return title;
   }
   function normalize(value) { return String(value || '').toLocaleLowerCase('id').normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
-  function normalizeSearch(value) { return normalize(value).replace(/\s+/g, ' ').trim(); }
+  function normalizeSearch(value) {
+    return normalize(value).replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  }
   function compactBookNumberSpacing(value) {
     return String(value || '').replace(/\b([a-z]{1,4})\s+(\d+)\b/g, '$1$2');
   }
   function searchTextMatches(text, query) {
     if (!query) return true;
     if (text.includes(query)) return true;
-    return compactBookNumberSpacing(text).includes(compactBookNumberSpacing(query));
+    const compactText = compactBookNumberSpacing(text).replace(/\s+/g, '');
+    const compactQuery = compactBookNumberSpacing(query).replace(/\s+/g, '');
+    return compactText.includes(compactQuery);
   }
   function isBookNumberSearchQuery(query) {
     const codes = CATEGORIES.filter(({ code }) => code !== 'ALL').map(({ code }) => code.toLowerCase()).join('|');
