@@ -2730,6 +2730,9 @@
         if (activeTagFilters.has(tagId)) activeTagFilters.delete(tagId);
         else activeTagFilters.add(tagId);
         try { localStorage.setItem(ACTIVE_TAG_FILTERS_KEY, JSON.stringify([...activeTagFilters])); } catch (ignored) {}
+        songList.scrollTop = 0;
+        collectionWindowStart = -1;
+        collectionWindowEnd = -1;
         buildTagFilters(); renderList();
       });
       tagFilters.append(button);
@@ -2909,19 +2912,15 @@
     collectionWindowEnd = end;
     collectionWindowVisibleCount = total;
     let heightsChanged = false;
-    let anchorAdjustment = 0;
     for (let index = start; index < end; index += 1) {
       const record = collectionVisibleRecords[index];
       if (!record.card) continue;
       const measuredHeight = record.card.getBoundingClientRect().height;
       if (!measuredHeight || Math.abs((record.height || estimatedRowHeight) - measuredHeight) < 1) continue;
-      const previousHeight = record.height || estimatedRowHeight;
       record.height = measuredHeight;
       heightsChanged = true;
-      if (index < anchorIndex) anchorAdjustment += measuredHeight - previousHeight;
     }
     if (heightsChanged) {
-      if (anchorAdjustment) songList.scrollTop = Math.max(0, songList.scrollTop + anchorAdjustment);
       window.requestAnimationFrame(() => updateCollectionVirtualWindow(true));
     }
   }
