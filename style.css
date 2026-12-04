@@ -2060,3 +2060,4 @@ body{font-size:16px}
 #song-list .song-card-main .song-subtitle{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #song-list>.collection-virtual-spacer{display:block;width:100%;padding:0;border:0;pointer-events:none}
 @media(max-width:600px){#song-list>.song-card{height:80px;min-height:80px;max-height:80px}}
+.song-tag-filters{padding-top:0}.song-tag-filter-chip{display:inline-flex;align-items:center;gap:6px}.song-tag-filter-icon{display:inline-flex;width:13px;height:13px}.song-tag-filter-icon svg{width:100%;height:100%;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.5}

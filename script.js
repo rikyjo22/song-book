@@ -3,8 +3,10 @@
 
   const HTML_ESCAPE_MAP = Object.freeze({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' });
   // Pemutaran file Drive memakai endpoint media yang tersedia di backend manager.
-  const API_URL = 'https://script.google.com/macros/s/AKfycbz3aMkgQWSpfnkuMoViwicrNYJ69OQuTbNGcWosrT7j5_shw6BvhoV6KM3RibjjRMc_YQ/exec';
+  const API_URL = 'https://script.google.com/macros/s/AKfycbwVEY2kHBVjDSYYA5trip1IyOGk9QaqnBlhyn8DrVoFJHwZoeu4VcOJmJT3WOyUssIHIQ/exec';
   const CACHE_KEY = 'song-book:songs:v4';
+  const VISIBLE_SONG_TAGS_CACHE_KEY = 'song-book:visible-tags:v1';
+  const ACTIVE_TAG_FILTERS_KEY = 'song-book:active-tag-filters:v1';
   const SCHEDULE_KEY = 'song-book:worship-schedules:v1';
   // Dedicated database for score/partitur images. Reference audio/video uses a separate DB.
   const SCHEDULE_IMAGE_DB_NAME = 'song-book:schedule-images:v1';
@@ -85,6 +87,7 @@
   let editingMySong = null;
   let pendingMySongDeleteId = '';
   const filters = document.getElementById('category-filters');
+  const tagFilters = document.getElementById('tag-filters');
   const dialog = document.getElementById('song-dialog');
   const preview = document.getElementById('song-preview');
   const scheduleList = document.getElementById('schedule-list');
@@ -153,6 +156,12 @@
   let collectionBottomSpacer = null;
   let mySongsRenderGeneration = 0;
   let activeCategory = 'ALL';
+  const activeTagFilters = new Set();
+  try {
+    const savedTagFilters = JSON.parse(localStorage.getItem(ACTIVE_TAG_FILTERS_KEY) || '[]');
+    if (Array.isArray(savedTagFilters)) savedTagFilters.forEach((id) => activeTagFilters.add(String(id)));
+  } catch (ignored) {}
+  let visibleSongTags = [];
   let collectionSort = 'title-asc';
   let mySongsSort = 'title-asc';
   let preferredInstrument = readInstrumentProfile();
@@ -2694,6 +2703,74 @@
       });
       filters.append(button);
     });
+    buildTagFilters();
+  }
+
+  function buildTagFilters() {
+    if (!tagFilters) return;
+    tagFilters.replaceChildren();
+    const tags = visibleSongTags.filter((tag) => tag && tag.tampil === true);
+    tagFilters.hidden = !tags.length;
+    const availableTagIds = new Set(tags.map((tag) => String(tag.tag_id)));
+    activeTagFilters.forEach((id) => { if (!availableTagIds.has(id)) activeTagFilters.delete(id); });
+    try { localStorage.setItem(ACTIVE_TAG_FILTERS_KEY, JSON.stringify([...activeTagFilters])); } catch (ignored) {}
+    tags.forEach((tag) => {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'category-chip song-tag-filter-chip';
+      const tagId = String(tag.tag_id);
+      button.setAttribute('aria-pressed', String(activeTagFilters.has(tagId)));
+      const icon = document.createElement('span'); icon.className = 'song-tag-filter-icon'; icon.setAttribute('aria-hidden', 'true');
+      icon.innerHTML = '<svg viewBox="0 0 16 16"><path d="M2.2 8.2 8 2.4h5.6V8l-5.8 5.8a1.3 1.3 0 0 1-1.8 0L2.2 10a1.3 1.3 0 0 1 0-1.8Z"/><circle cx="11" cy="5" r=".8"/></svg>';
+      button.append(icon, document.createTextNode(tag.tag_name));
+      button.addEventListener('click', () => {
+        if (activeTagFilters.has(tagId)) activeTagFilters.delete(tagId);
+        else activeTagFilters.add(tagId);
+        try { localStorage.setItem(ACTIVE_TAG_FILTERS_KEY, JSON.stringify([...activeTagFilters])); } catch (ignored) {}
+        buildTagFilters(); renderList();
+      });
+      tagFilters.append(button);
+    });
+  }
+
+  function loadVisibleSongTags(forceRefresh = false) {
+    if (!forceRefresh) {
+      try {
+        const cachedText = localStorage.getItem(VISIBLE_SONG_TAGS_CACHE_KEY);
+        if (cachedText !== null) {
+          const cachedTags = JSON.parse(cachedText);
+          if (Array.isArray(cachedTags)) {
+            visibleSongTags = cachedTags;
+            buildTagFilters();
+            renderList();
+            return;
+          }
+        }
+      } catch (ignored) {}
+    }
+    const callbackName = `cb_${Date.now()}_${++callbackCounter}`;
+    const script = document.createElement('script');
+    let settled = false;
+    const timeout = window.setTimeout(() => finish(new Error('Waktu memuat tag habis.')), 12000);
+    function finish(error, result) {
+      if (settled) return;
+      settled = true; window.clearTimeout(timeout); delete window.SongBookCallbacks[callbackName]; script.remove();
+      if (error || !result || !result.ok) return;
+      const latest = (Array.isArray(result.tags) ? result.tags : []).filter((tag) => tag && tag.tampil === true);
+      let changed = true;
+      try { changed = JSON.stringify(visibleSongTags) !== JSON.stringify(latest); } catch (ignored) {}
+      let hasLocalCache = false;
+      try { hasLocalCache = localStorage.getItem(VISIBLE_SONG_TAGS_CACHE_KEY) !== null; } catch (ignored) {}
+      if (changed || !hasLocalCache) {
+        visibleSongTags = latest;
+        try { localStorage.setItem(VISIBLE_SONG_TAGS_CACHE_KEY, JSON.stringify(latest)); } catch (ignored) {}
+        buildTagFilters(); renderList();
+      }
+    }
+    window.SongBookCallbacks = window.SongBookCallbacks || {};
+    window.SongBookCallbacks[callbackName] = (result) => finish(null, result);
+    script.onerror = () => finish(new Error('Tidak dapat memuat tag.'));
+    const url = new URL(API_URL); url.searchParams.set('action', 'tags'); url.searchParams.set('callback', `SongBookCallbacks.${callbackName}`); url.searchParams.set('_tags', String(Date.now()));
+    script.src = url.toString(); document.head.append(script);
   }
 
   function activeSidebarView() {
@@ -2746,6 +2823,7 @@
     const visibleRecords = [];
     collectionCardRecords.forEach((record) => {
       const visible = matchesSongCategoryFilter(record.song, activeCategory)
+        && (!activeTagFilters.size || visibleSongTags.some((tag) => activeTagFilters.has(String(tag.tag_id)) && (tag.list_lagu || []).some((id) => String(id) === String(record.song.id))))
         && (!query || searchTextMatches(getCollectionSearchText(record.song), query));
       if (visible) {
         visibleCount += 1;
@@ -6151,6 +6229,7 @@
       return;
     }
     loadSongs(true);
+    loadVisibleSongTags(true);
   });
   const aboutProgramDialog = document.getElementById('about-program-dialog');
   document.getElementById('about-program-open').addEventListener('click', () => aboutProgramDialog.showModal());
@@ -6489,6 +6568,7 @@
     renderSchedules();
     restoreActiveScheduleShare();
     const hasCache = loadCachedSongs();
+    loadVisibleSongTags();
     if (!hasCache) {
       count.textContent = '0';
       setStatus('Belum ada data lokal. Tekan "Perbarui data" untuk memuat lagu dari database.');
