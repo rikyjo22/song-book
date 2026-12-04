@@ -2860,9 +2860,10 @@
     }
     const totalHeight = prefixHeights[total];
     const viewportHeight = songList.clientHeight || estimatedRowHeight * 8;
-    const maxScrollTop = Math.max(0, totalHeight - viewportHeight);
-    const scrollTop = Math.min(songList.scrollTop, maxScrollTop);
-    if (songList.scrollTop !== scrollTop) songList.scrollTop = scrollTop;
+    // Estimated virtual heights can temporarily be shorter than the real list
+    // on mobile. Never clamp scrollTop from that estimate or a touch scroll can
+    // be forced back to zero before the visible rows finish measuring.
+    const scrollTop = Math.max(0, songList.scrollTop);
     const overscan = 8;
     let low = 0; let high = total;
     while (low < high) {
