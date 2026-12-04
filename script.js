@@ -2921,7 +2921,16 @@
       heightsChanged = true;
     }
     if (heightsChanged) {
-      window.requestAnimationFrame(() => updateCollectionVirtualWindow(true));
+      let measuredTopHeight = 0;
+      for (let index = 0; index < start; index += 1) {
+        measuredTopHeight += collectionVisibleRecords[index].height || estimatedRowHeight;
+      }
+      let measuredBottomHeight = 0;
+      for (let index = end; index < total; index += 1) {
+        measuredBottomHeight += collectionVisibleRecords[index].height || estimatedRowHeight;
+      }
+      if (start > 0) collectionTopSpacer.style.height = `${measuredTopHeight}px`;
+      if (end < total) collectionBottomSpacer.style.height = `${measuredBottomHeight}px`;
     }
   }
 
