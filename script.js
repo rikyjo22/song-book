@@ -2152,7 +2152,11 @@
     const openButton = event.target.closest('[data-open-collection-song]');
     if (openButton) {
       const song = songs.find((item) => String(item.id) === String(openButton.dataset.openCollectionSong));
-      if (song) openSongFromList(song, songs, undefined, true);
+      if (song) {
+        const visibleQueue = collectionVisibleRecords.map((record) => record.song);
+        const queueIndex = visibleQueue.findIndex((item) => String(item.id) === String(song.id));
+        openSongFromList(song, visibleQueue.length ? visibleQueue : [song], queueIndex >= 0 ? queueIndex : 0, true);
+      }
       return;
     }
     const saveLocalButton = event.target.closest('[data-save-song-to-my-songs]');
@@ -2844,15 +2848,35 @@
 
   function updateCollectionVirtualWindow(force = false) {
     if (!collectionVirtualMode) return;
-    const rowHeight = window.matchMedia('(max-width: 600px)').matches ? 80 : 90;
+    const estimatedRowHeight = window.matchMedia('(max-width: 600px)').matches ? 80 : 90;
     const total = collectionVisibleRecords.length;
-    const viewportHeight = songList.clientHeight || rowHeight * 8;
-    const maxScrollTop = Math.max(0, total * rowHeight - viewportHeight);
+    const prefixHeights = new Array(total + 1);
+    prefixHeights[0] = 0;
+    for (let index = 0; index < total; index += 1) {
+      prefixHeights[index + 1] = prefixHeights[index] + (collectionVisibleRecords[index].height || estimatedRowHeight);
+    }
+    const totalHeight = prefixHeights[total];
+    const viewportHeight = songList.clientHeight || estimatedRowHeight * 8;
+    const maxScrollTop = Math.max(0, totalHeight - viewportHeight);
     const scrollTop = Math.min(songList.scrollTop, maxScrollTop);
     if (songList.scrollTop !== scrollTop) songList.scrollTop = scrollTop;
     const overscan = 8;
-    const start = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan);
-    const end = Math.min(total, Math.ceil((scrollTop + viewportHeight) / rowHeight) + overscan);
+    let low = 0; let high = total;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (prefixHeights[middle + 1] <= scrollTop) low = middle + 1;
+      else high = middle;
+    }
+    const anchorIndex = low;
+    const start = Math.max(0, anchorIndex - overscan);
+    const viewportEnd = scrollTop + viewportHeight;
+    low = anchorIndex; high = total;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (prefixHeights[middle] < viewportEnd) low = middle + 1;
+      else high = middle;
+    }
+    const end = Math.min(total, low + overscan);
     if (!force && start === collectionWindowStart && end === collectionWindowEnd && total === collectionWindowVisibleCount) return;
 
     if (!collectionTopSpacer) {
@@ -2867,7 +2891,7 @@
     }
     const fragment = document.createDocumentFragment();
     if (start > 0) {
-      collectionTopSpacer.style.height = `${start * rowHeight}px`;
+      collectionTopSpacer.style.height = `${prefixHeights[start]}px`;
       fragment.append(collectionTopSpacer);
     }
     for (let index = start; index < end; index += 1) {
@@ -2877,13 +2901,29 @@
       fragment.append(record.card);
     }
     if (end < total) {
-      collectionBottomSpacer.style.height = `${(total - end) * rowHeight}px`;
+      collectionBottomSpacer.style.height = `${totalHeight - prefixHeights[end]}px`;
       fragment.append(collectionBottomSpacer);
     }
     songList.replaceChildren(fragment);
     collectionWindowStart = start;
     collectionWindowEnd = end;
     collectionWindowVisibleCount = total;
+    let heightsChanged = false;
+    let anchorAdjustment = 0;
+    for (let index = start; index < end; index += 1) {
+      const record = collectionVisibleRecords[index];
+      if (!record.card) continue;
+      const measuredHeight = record.card.getBoundingClientRect().height;
+      if (!measuredHeight || Math.abs((record.height || estimatedRowHeight) - measuredHeight) < 1) continue;
+      const previousHeight = record.height || estimatedRowHeight;
+      record.height = measuredHeight;
+      heightsChanged = true;
+      if (index < anchorIndex) anchorAdjustment += measuredHeight - previousHeight;
+    }
+    if (heightsChanged) {
+      if (anchorAdjustment) songList.scrollTop = Math.max(0, songList.scrollTop + anchorAdjustment);
+      window.requestAnimationFrame(() => updateCollectionVirtualWindow(true));
+    }
   }
 
   function renderList(options = {}) {
@@ -4143,7 +4183,10 @@
   }
   window.addEventListener('resize', () => {
     updateHeaderActions(document.querySelector('.sidebar-nav-item.is-active')?.dataset.appView || 'schedule');
-    if (collectionVirtualMode) updateCollectionVirtualWindow(true);
+    if (collectionVirtualMode) {
+      collectionCardRecords.forEach((record) => { record.height = 0; });
+      updateCollectionVirtualWindow(true);
+    }
   });
   function activateLibraryTab(tab) {
     libraryTabs.querySelectorAll('[role="tab"]').forEach((item) => {
